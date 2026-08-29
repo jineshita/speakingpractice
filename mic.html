@@ -69,10 +69,11 @@ button.primary{background:var(--ink);color:#fff}
   <div class="row">
     <button id="bPrep">準備タイマー</button>
     <button class="rec" id="bRec">録音を始める</button>
-    <button class="primary" id="bSplit" disabled>ここで区切る</button>
+    <button class="primary" id="bSplit" disabled>区切って一時停止</button>
     <button id="bStop" disabled>止める</button>
   </div>
-  <p class="note" style="margin:10px 0 0">録音中は <span class="kbd">Space</span> でも区切れます。</p>
+  <p class="note" style="margin:10px 0 0">区切るといったん停止します。「続きを録音する」で再開できます。録音中は <span class="kbd">Space</span> でも区切れます。</p>
+  <p class="note" id="gate" style="margin:8px 0 0;color:var(--rec);display:none"></p>
   <div class="blocks" id="blocks">0 blocks</div>
 </div>
 
@@ -114,7 +115,7 @@ window.addEventListener('message', function(e){
     $('bPrep').style.display=prepSec?'':'none';
     total=d.totalSec||0; blocks=d.blocks||0; paint();
   }
-  if(d.type==='tape')  drawTape(d.items||[], d.total||0);
+  if(d.type==='tape'){ drawTape(d.items||[], d.total||0); setGate(d.canRecord!==false, d.gateMsg||''); }
   if(d.type==='audio') playAudio(d.index, d.blob);
   if(d.type==='arm')   arm(d.mode,d.segIndex,d.label);
   if(d.type==='split') doSplit();
@@ -128,7 +129,12 @@ if(!opener_){
 }
 
 /* ---- 蓄積の表示（元の画面と同期） ---- */
-var lastAudio=null;
+var lastAudio=null, canRec=true, playingIndex=null;
+function setGate(ok,msg){
+  canRec=ok;
+  $('gate').textContent=msg; $('gate').style.display=msg?'block':'none';
+  if(!rec||rec.state!=='recording') $('bRec').disabled=!ok;
+}
 function drawTape(items,tot){
   var box=$('tapeCard'), ul=$('tape');
   box.style.display=items.length?'block':'none';
@@ -139,7 +145,8 @@ function drawTape(items,tot){
     var li=document.createElement('li');
     li.innerHTML='<span class="n">'+(x.i+1)+'</span><span class="d">'+fmt(x.dur)+'</span>'+
       '<span class="g"><i style="width:'+Math.max(8,(x.dur/max)*100)+'%"></i></span>'+
-      (x.takes>1?'<span class="t">T'+x.takes+'</span>':'');
+      (x.takes>1?'<span class="t">T'+x.takes+'</span>':'')+
+      (x.listened?'<span class="t" style="color:var(--mark)">✓</span>':'');
     var b1=document.createElement('button'); b1.textContent='聞く';
     b1.onclick=function(){ send({type:'need-audio',index:x.i}); };
     var b2=document.createElement('button'); b2.textContent='撮り直す';
@@ -152,6 +159,8 @@ function drawTape(items,tot){
 function playAudio(i,blob){
   if(lastAudio){ lastAudio.pause(); URL.revokeObjectURL(lastAudio.src); }
   lastAudio=new Audio(URL.createObjectURL(blob));
+  playingIndex=i;
+  lastAudio.onended=function(){ send({type:'listened',index:i}); send({type:'ev',evt:{type:'play_popup',seg:i}}); };
   lastAudio.play();
 }
 
@@ -182,7 +191,7 @@ function ensure(){
 }
 function arm(m,i,label){
   mode=m||'accumulate'; index=(i===undefined?null:i);
-  $('bSplit').textContent = (mode==='accumulate') ? 'ここで区切る' : '話し終えた';
+  $('bSplit').textContent = (mode==='accumulate') ? '区切って一時停止' : '話し終えた';
   $('foot').textContent = label ? label : (mode==='redo' ? 'ブロック'+(index+1)+'を撮り直します。'
     : mode==='insert' ? 'ブロック'+(index+1)+'の後に追加します。'
     : mode==='single' ? '音声コメントを録音します。'
@@ -214,6 +223,7 @@ function finish(){
   lastEnd=now;
   var blob=new Blob(chunks,{type:chunks[0]?chunks[0].type:'audio/webm'});
   send({type:'take', mode:mode, segIndex:index, blob:blob, dur:dur, gap:gap, at:new Date().toISOString()});
+  send({type:'ev', evt:{type:'pause_press', sec:dur}});
   paint();
   if(cont){ cont=false; begin(); return; }
   mode='idle'; index=null;
@@ -223,7 +233,7 @@ function finish(){
 var cont=false;
 function doSplit(){
   if(!rec||rec.state!=='recording') return;
-  cont=(mode==='accumulate');
+  cont=false;            // 区切ったらいったん停止する
   rec.stop();
 }
 function doStop(){
@@ -231,7 +241,7 @@ function doStop(){
   cont=false; rec.stop();
 }
 function buttons(live){
-  $('bRec').disabled=live; $('bSplit').disabled=!live; $('bStop').disabled=!live;
+  $('bRec').disabled=live||!canRec; $('bSplit').disabled=!live; $('bStop').disabled=!live;
   $('bRec').textContent = (blocks&&!live) ? '続きを録音する' : '録音を始める';
 }
 var timer=null;
@@ -251,7 +261,10 @@ function paint(){
   $('blocks').textContent=blocks+' blocks'+(targetSec?'　目標 '+fmt(targetSec):'');
   if(targetSec) $('tgt').style.width=Math.min(100,(total/targetSec)*100)+'%';
 }
-$('bRec').addEventListener('click',function(){ clearInterval(prepTimer); if(mode==='idle') mode='accumulate'; begin(); });
+$('bRec').addEventListener('click',function(){
+  if(!canRec){ err($('gate').textContent||'先に聞き直してください'); return; }
+  clearInterval(prepTimer); if(mode==='idle') mode='accumulate'; begin();
+});
 $('bSplit').addEventListener('click',doSplit);
 $('bStop').addEventListener('click',doStop);
 $('bPrep').addEventListener('click',function(){
